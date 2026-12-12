@@ -14,6 +14,10 @@ import type { UserAiModelRecord } from "./storage-schema/user-storage.js";
 // compared to the actual coding model so there's not much reason to use a smaller model.
 const QUICK_MODEL_ID = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 
+// The quick model on an OpenAI-compatible gateway whose LLM_GATEWAY_QUICK_MODEL is unset: a cheap
+// model that such gateways commonly serve under this name.
+const COMPAT_QUICK_MODEL_ID = "gpt-4o-mini";
+
 /**
  * Providers AI Gateway serves: the ones gatewayNativeModel() in ai-models.ts has a route for.
  * Ollama has none, so a model added under it could never run.
@@ -77,7 +81,25 @@ export function gatewayRunConfig(model: AdminModel, reasoning: ReasoningLevel | 
   };
 }
 
+/**
+ * A deployment gateway that speaks the OpenAI Chat Completions API rather than Cloudflare AI
+ * Gateway's per-provider routes: LLM Gateway (https://llmgateway.io), a self-hosted LiteLLM, or any
+ * other OpenAI-compatible proxy. It serves every provider's models under their own names.
+ */
+export type CompatGateway = {
+  /** The API root that `/chat/completions` is under, e.g. https://api.llmgateway.io/v1. */
+  baseUrl: string;
+  /** Sent as the bearer token of every request. */
+  apiKey: string;
+  /** The model quick tasks run on while the user has chosen none. */
+  quickModel: string;
+};
+
 export class AiGatewayConfig {
+  /**
+   * The gateway's name: Cloudflare AI Gateway's, or the host of an OpenAI-compatible gateway's
+   * URL, which names it in logs.
+   */
   readonly gateway: string;
   /**
    * The gateway name for Workers-AI-binding calls (webFetch's toMarkdown): binding calls only
@@ -85,8 +107,16 @@ export class AiGatewayConfig {
    * binding transport is active, and unset when it isn't (see {@link binding}).
    */
   readonly sameAccountGateway?: string;
-  readonly accountId: string;
+  /** The Cloudflare account that owns the gateway. Unset on an OpenAI-compatible gateway. */
+  readonly accountId?: string;
   readonly apiToken?: string;
+  /**
+   * Set when the deployment's gateway is an OpenAI-compatible one (LLM_GATEWAY_URL) rather than
+   * Cloudflare AI Gateway. None of the Cloudflare fields is set then.
+   */
+  readonly compat?: CompatGateway;
+  /** The providers the gateway can serve, which an admin may enable. */
+  readonly servedProviders: ReadonlySet<string>;
   /**
    * Workers AI binding, used as the gateway transport whenever present unless
    * CF_AI_GATEWAY_USE_BINDING=false opts out: binding requests are pre-authenticated in-account,
@@ -101,10 +131,31 @@ export class AiGatewayConfig {
    * `env.ai.toMarkdown()` through it (see web-fetch.ts), so unbinding would break that too.
    */
   readonly binding?: Ai;
-  /** The providers CF_AI_GATEWAY_PROVIDERS lists, which an admin can add to (see GatewayModels). */
+  /**
+   * The providers CF_AI_GATEWAY_PROVIDERS (or LLM_GATEWAY_PROVIDERS) lists, which an admin can add
+   * to (see GatewayModels).
+   */
   readonly providers: Set<string>;
 
   constructor(env: Cloudflare.Env) {
+    if (env.LLM_GATEWAY_URL) {
+      // Both would route every model of the deployment, so neither may silently win.
+      if (env.CF_AI_GATEWAY) {
+        throw new Error("Set CF_AI_GATEWAY or LLM_GATEWAY_URL, not both.");
+      }
+      this.compat = compatGateway(env);
+      this.gateway = new URL(this.compat.baseUrl).host;
+      this.servedProviders = ADDABLE_PROVIDERS;
+      this.providers = parseProviders(env.LLM_GATEWAY_PROVIDERS);
+      for (let provider of this.providers) {
+        if (!ADDABLE_PROVIDERS.has(provider)) {
+          throw new Error(`LLM_GATEWAY_PROVIDERS lists "${provider}", which an OpenAI-compatible ` +
+              `gateway can't serve. Use any of: ${[...ADDABLE_PROVIDERS].join(", ")}.`);
+        }
+      }
+      return;
+    }
+    this.servedProviders = GATEWAY_PROVIDERS;
     this.gateway = env.CF_AI_GATEWAY!;
     if (!env.CF_AI_GATEWAY_ACCOUNT_ID) {
       throw new Error("CF_AI_GATEWAY_ACCOUNT_ID is required when CF_AI_GATEWAY is set.");
@@ -128,9 +179,7 @@ export class AiGatewayConfig {
           "with --use-workers-ai-binding) or set CF_AI_GATEWAY_API_TOKEN (a Run + Read token).");
     }
     this.sameAccountGateway = this.binding ? this.gateway : undefined;
-    this.providers = new Set(
-      (env.CF_AI_GATEWAY_PROVIDERS || "").split(",").map(s => s.trim()).filter(s => s !== "")
-    );
+    this.providers = parseProviders(env.CF_AI_GATEWAY_PROVIDERS);
   }
 
   /**
@@ -138,6 +187,9 @@ export class AiGatewayConfig {
    * the user's choice is not).
    */
   getQuickModelConfig(): AiModelConfig | undefined {
+    if (this.compat) {
+      return { provider: "openai", model: this.compat.quickModel, apiToken: "" };
+    }
     return {
       provider: "cloudflare",
       model: QUICK_MODEL_ID,
@@ -146,12 +198,40 @@ export class AiGatewayConfig {
   }
 }
 
+function parseProviders(list: string | undefined): Set<string> {
+  return new Set((list || "").split(",").map(s => s.trim()).filter(s => s !== ""));
+}
+
+// The OpenAI-compatible gateway LLM_GATEWAY_URL names. Its key travels in every request, so a URL
+// that would send it in the clear is refused unless it stays on this machine.
+function compatGateway(env: Cloudflare.Env): CompatGateway {
+  let url: URL;
+  try {
+    url = new URL(env.LLM_GATEWAY_URL!.trim());
+  } catch {
+    throw new Error("LLM_GATEWAY_URL is not a valid URL.");
+  }
+  let local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) {
+    throw new Error("LLM_GATEWAY_URL must be an https:// URL (http:// only for localhost).");
+  }
+  if (!env.LLM_GATEWAY_API_KEY) {
+    throw new Error("LLM_GATEWAY_API_KEY is required when LLM_GATEWAY_URL is set.");
+  }
+  return {
+    baseUrl: url.href.replace(/\/+$/, ""),
+    apiKey: env.LLM_GATEWAY_API_KEY,
+    quickModel: env.LLM_GATEWAY_QUICK_MODEL?.trim() || COMPAT_QUICK_MODEL_ID,
+  };
+}
+
 /**
- * Parse AI Gateway configuration from environment variables. Returns null if AI Gateway
- * mode is not enabled (i.e. CF_AI_GATEWAY is not set).
+ * Parse the deployment gateway's configuration from environment variables: Cloudflare AI Gateway
+ * when CF_AI_GATEWAY is set, an OpenAI-compatible gateway when LLM_GATEWAY_URL is. Returns null
+ * when neither is, i.e. outside AI Gateway mode.
  */
 export function getAiGatewayConfig(env: Cloudflare.Env): AiGatewayConfig | null {
-  if (!env.CF_AI_GATEWAY) return null;
+  if (!env.CF_AI_GATEWAY && !env.LLM_GATEWAY_URL) return null;
   return new AiGatewayConfig(env);
 }
 
@@ -213,7 +293,7 @@ export class GatewayModels {
                   "defaultReasoning">) {
     this.providers = new Set([
       ...gateway.providers,
-      ...config.addedProviders.filter(provider => GATEWAY_PROVIDERS.has(provider)),
+      ...config.addedProviders.filter(provider => gateway.servedProviders.has(provider)),
     ]);
     this.#added = config.addedModels;
     this.userModels = config.userModelsEnabled;
@@ -239,6 +319,9 @@ export class GatewayModels {
       if (!this.providers.has(provider)) continue;
       if (provider === "cloudflare-auto-router" && !routable) continue;
       for (let [id, model] of Object.entries(SUGGESTED_MODELS[provider])) {
+        // Decision models answer on Workers AI's own classifier API, which only Cloudflare AI
+        // Gateway reaches.
+        if (gateway.compat && model.kind === "decision") continue;
         add({ provider, id, name: model.name,
               ...(model.description && { description: model.description }), ...tokenLimits(model) },
             model.hidden ? "hidden" : "enabled", false);
@@ -265,7 +348,7 @@ export class GatewayModels {
 
   /** Every provider the gateway serves, enabled or not, in listing order. */
   get providerSettings(): AdminGatewayProvider[] {
-    return this.#providerOrder.filter(provider => GATEWAY_PROVIDERS.has(provider))
+    return this.#providerOrder.filter(provider => this.gateway.servedProviders.has(provider))
         .map(provider => ({
           provider,
           ...(this.providers.has(provider) &&
