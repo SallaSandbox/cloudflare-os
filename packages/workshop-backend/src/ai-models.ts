@@ -35,7 +35,7 @@ import {
 import { traceChat } from "./agent-tracing.js";
 import {
   AUTO_ROUTER_PROVIDER_NAMES, AiGatewayConfig, getAiGatewayConfig, getGatewayModels,
-  type AiGatewayLogRoute,
+  type AiGatewayLogRoute, type CompatGateway,
 } from "./ai-gateway.js";
 import { completeText } from "./ai-invoke.js";
 import { bridgePdfAttachments } from "./chat-attachment-pdf.js";
@@ -404,6 +404,43 @@ function gatewayNativeModel(config: AiModelConfig, gatewayUrl: string): Model<Ap
     default:
       return undefined;
   }
+}
+
+// The name an OpenAI-compatible gateway knows a model by. Workers AI's `@cf/{author}/` prefix is
+// Cloudflare's alone: such gateways serve those open models under their bare names.
+function compatGatewayModelId(config: AiModelConfig): string {
+  return config.provider === "cloudflare"
+      ? config.model.replace(/^@cf\/[^/]+\//, "") : config.model;
+}
+
+// Build the pi model descriptor for reaching a model through an OpenAI-compatible gateway (see
+// CompatGateway), whatever its provider: such a gateway speaks Chat Completions alone and
+// translates to each provider itself. pi's entry still supplies the name, cost, window and
+// input kinds, but none of its provider-specific compat flags, which describe another API.
+function compatGatewayModel(config: AiModelConfig, baseUrl: string): Model<Api> {
+  const catalog = gatewayCatalogModel(config);
+  return {
+    id: compatGatewayModelId(config),
+    name: catalog?.name ?? config.model,
+    api: "openai-completions",
+    provider: "openai-compatible-gateway",
+    baseUrl,
+    reasoning: catalog?.reasoning ?? false,
+    input: catalog?.input ?? ["text"],
+    cost: catalog?.cost ?? ZERO_COST,
+    ...modelTokenWindow(config, catalog),
+    // As on Workers AI, the level map would have pi send an effort on every request, so the
+    // descriptor has it only when a level is set.
+    ...(config.reasoning !== undefined ? { thinkingLevelMap: catalog?.thinkingLevelMap } : {}),
+    compat: {
+      supportsStore: false,
+      // Not every model behind such a gateway honours the "developer" role, and some that don't
+      // drop the system prompt silently (see the Ollama descriptor in getModelDirect).
+      supportsDeveloperRole: false,
+      supportsLongCacheRetention: false,
+      supportsReasoningEffort: true,
+    },
+  };
 }
 
 /**
@@ -950,6 +987,7 @@ function getModelViaGateway(
   initiator: AiChatAuthorInfo,
   options: ModelRoutingOptions,
 ): ModelHandle {
+  if (gwConfig.compat) return getModelViaCompatGateway(gwConfig.compat, config, options);
   const metadata = buildMetadata(initiator, options.metadata);
   const binding = gwConfig.binding;
   const gatewayAuthHeaders: ProviderHeaders = {
@@ -963,14 +1001,15 @@ function getModelViaGateway(
     "x-goog-api-key": null,
     ...autoRouterHeaders(config, options.sessionAffinity),
   };
+  const accountId = gwConfig.accountId!;
   const gatewayBase =
-      `https://gateway.ai.cloudflare.com/v1/${gwConfig.accountId}`;
+      `https://gateway.ai.cloudflare.com/v1/${accountId}`;
   // Cost-log reads are same-account, so the binding arm applies whenever the
   // binding transport is active (gwConfig.binding is unset when
   // CF_AI_GATEWAY_USE_BINDING=false opts out).
   const logRoute = (gateway: string): AiGatewayLogRoute => gwConfig.binding
       ? { gateway }
-      : { gateway, accountId: gwConfig.accountId, apiToken: gwConfig.apiToken! };
+      : { gateway, accountId, apiToken: gwConfig.apiToken! };
 
   // Every provider -- Workers AI included -- rides the same gateway, with the same log route
   // and attribution metadata. Binding-routed providers address it on the binding's host, which
@@ -998,6 +1037,22 @@ function getModelViaGateway(
     reasoning: config.reasoning,
     formatId: gatewayCatalogModel(config)?.id,
     aiGatewayLogRoute: logRoute(gateway),
+  });
+}
+
+// The deployment's OpenAI-compatible gateway (LLM_GATEWAY_URL). It has no AI Gateway log to read
+// a cost from, so a request's cost is the one pi works out from the usage the gateway reports.
+function getModelViaCompatGateway(gateway: CompatGateway, config: AiModelConfig,
+                                  options: ModelRoutingOptions): ModelHandle {
+  if (config.provider === "cloudflare-auto-router") {
+    throw new Error("The Auto Router model runs only through Cloudflare AI Gateway.");
+  }
+  return makeHandle({
+    model: compatGatewayModel(config, gateway.baseUrl),
+    apiKey: gateway.apiKey,
+    sessionAffinity: options.sessionAffinity,
+    reasoning: config.reasoning,
+    formatId: gatewayCatalogModel(config)?.id,
   });
 }
 
@@ -1182,6 +1237,10 @@ export function getDecisionModel(env: Cloudflare.Env, config: AiModelConfig,
     return modelAt(workersAiAccountUrl(config),
         { apiKey: config.apiToken, headers: config.extraHeaders });
   }
+  if (gwConfig.compat) {
+    throw new Error("Decision models run only on Workers AI, which this deployment's " +
+        "OpenAI-compatible gateway does not reach.");
+  }
   const metadata = buildMetadata(initiator, metadataContext);
   // pi's System One transport POSTs {model, input} as Workers AI's REST API takes them and reads
   // back the REST envelope; both gateway routes take the bare input and return the bare result.
@@ -1202,7 +1261,7 @@ export function getDecisionModel(env: Cloudflare.Env, config: AiModelConfig,
   // in the path and carries no `Authorization`, which it would otherwise forward to Workers AI as
   // the credential. A failure goes back to pi as is, for its retries and error message.
   const gatewayUrl =
-      `https://gateway.ai.cloudflare.com/v1/${gwConfig.accountId}/${gwConfig.gateway}`;
+      `https://gateway.ai.cloudflare.com/v1/${gwConfig.accountId!}/${gwConfig.gateway}`;
   return modelAt(catalog.baseUrl, {
     apiKey: CLOUDFLARE_GATEWAY_BINDING_AUTH_SENTINEL,
     fetch: async (_url, init) => {

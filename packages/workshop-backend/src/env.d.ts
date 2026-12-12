@@ -63,6 +63,14 @@ declare global {
       // Run + Read token; optional when the WORKERS_AI binding carries traffic.
       CF_AI_GATEWAY_API_TOKEN?: string;
       CF_AI_GATEWAY_USE_BINDING?: string;
+
+      // OpenAI-compatible gateway mode, in place of Cloudflare AI Gateway (not both): when
+      // LLM_GATEWAY_URL is set, every model is routed over that gateway's Chat Completions API,
+      // e.g. LLM Gateway (https://api.llmgateway.io/v1) or a self-hosted LiteLLM.
+      LLM_GATEWAY_URL?: string;           // API root that /chat/completions is under
+      LLM_GATEWAY_API_KEY?: string;       // Bearer token (required with LLM_GATEWAY_URL)
+      LLM_GATEWAY_PROVIDERS?: string;     // Catalog providers: "anthropic,openai,google,cloudflare"
+      LLM_GATEWAY_QUICK_MODEL?: string;   // Model for titles etc.; "gpt-4o-mini" when unset
       // Note: outside gateway mode, Workers AI (provider "cloudflare") is BYOK like every other
       // provider -- the account ID and API token live in the user's model config, not in env.
 

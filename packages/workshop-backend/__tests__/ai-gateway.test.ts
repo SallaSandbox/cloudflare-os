@@ -11,6 +11,7 @@ import {
   GatewayModels,
   gatewayModelConfig,
   gatewayRunConfig,
+  getAiGatewayConfig,
   getAiGatewayLogCost,
   getGatewayModels,
 } from "../src/ai-gateway.js";
@@ -894,5 +895,148 @@ describe("getAiGatewayLogCost", () => {
         .rejects.toBeInstanceOf(AiGatewayLogRetryableError);
     await expect(getAiGatewayLogCost(env(), route, "log-id"))
         .rejects.toBeInstanceOf(AiGatewayLogRetryableError);
+  });
+});
+
+describe("OpenAI-compatible gateway", () => {
+  // The shared env() is a Cloudflare AI Gateway deployment. This one is the other mode, so
+  // CF_AI_GATEWAY must be unset: the two may not both be set.
+  const compatEnv = (overrides: Partial<Cloudflare.Env> = {}) => env({
+    CF_AI_GATEWAY: undefined,
+    LLM_GATEWAY_URL: "https://llm.example.test/v1",
+    LLM_GATEWAY_API_KEY: "test-key",
+    LLM_GATEWAY_PROVIDERS: "anthropic,openai,google,cloudflare",
+    ...overrides,
+  });
+  const NO_CONFIG = {
+    modelModes: {}, addedProviders: [], providerOrder: [], addedModels: [], modelOrder: {},
+    userModelsEnabled: true, modelSettings: {}, defaultReasoning: null,
+  };
+
+  it("names the gateway by the URL's host and defaults the quick model to gpt-4o-mini", () => {
+    const config = new AiGatewayConfig(compatEnv());
+    expect(config.compat).toEqual({
+      baseUrl: "https://llm.example.test/v1",
+      apiKey: "test-key",
+      quickModel: "gpt-4o-mini",
+    });
+    expect(config.gateway).toBe("llm.example.test");
+    // None of the Cloudflare fields is set: there is no account, token, or binding transport.
+    expect(config.accountId).toBeUndefined();
+    expect(config.apiToken).toBeUndefined();
+    expect(config.binding).toBeUndefined();
+    expect(config.sameAccountGateway).toBeUndefined();
+    expect(config.servedProviders).toEqual(
+        new Set(["anthropic", "openai", "google", "cloudflare"]));
+    expect(config.servedProviders.has("cloudflare-auto-router")).toBe(false);
+    expect([...config.providers]).toEqual(["anthropic", "openai", "google", "cloudflare"]);
+    expect(config.getQuickModelConfig()).toEqual({
+      provider: "openai", model: "gpt-4o-mini", apiToken: "",
+    });
+  });
+
+  it("strips trailing slashes and surrounding whitespace from the URL", () => {
+    const config = new AiGatewayConfig(compatEnv({
+      LLM_GATEWAY_URL: "  https://llm.example.test:8443/v1///  ",
+    }));
+    expect(config.compat?.baseUrl).toBe("https://llm.example.test:8443/v1");
+    expect(config.gateway).toBe("llm.example.test:8443");
+  });
+
+  it.each([
+    ["http://localhost:4000/v1/", "http://localhost:4000/v1", "localhost:4000"],
+    ["http://127.0.0.1/v1", "http://127.0.0.1/v1", "127.0.0.1"],
+    ["http://[::1]:9/v1/", "http://[::1]:9/v1", "[::1]:9"],
+  ])("allows %s", (url, baseUrl, host) => {
+    const config = new AiGatewayConfig(compatEnv({ LLM_GATEWAY_URL: url }));
+    expect(config.compat?.baseUrl).toBe(baseUrl);
+    expect(config.gateway).toBe(host);
+  });
+
+  it.each([
+    "http://llm.example.test/v1",
+    "http://192.168.1.1/v1",
+    "ftp://llm.example.test/v1",
+  ])("rejects %s", (url) => {
+    expect(() => new AiGatewayConfig(compatEnv({ LLM_GATEWAY_URL: url })))
+        .toThrow("LLM_GATEWAY_URL must be an https:// URL (http:// only for localhost).");
+  });
+
+  it("rejects a URL that does not parse", () => {
+    expect(() => new AiGatewayConfig(compatEnv({ LLM_GATEWAY_URL: "not a url" })))
+        .toThrow("LLM_GATEWAY_URL is not a valid URL.");
+  });
+
+  it("requires an API key", () => {
+    expect(() => new AiGatewayConfig(compatEnv({ LLM_GATEWAY_API_KEY: undefined })))
+        .toThrow("LLM_GATEWAY_API_KEY is required when LLM_GATEWAY_URL is set.");
+    expect(() => new AiGatewayConfig(compatEnv({ LLM_GATEWAY_API_KEY: "" })))
+        .toThrow("LLM_GATEWAY_API_KEY is required when LLM_GATEWAY_URL is set.");
+  });
+
+  it("rejects CF_AI_GATEWAY together with LLM_GATEWAY_URL", () => {
+    // Checked before the URL is parsed, so neither gateway silently wins.
+    expect(() => new AiGatewayConfig(env({
+      LLM_GATEWAY_URL: "https://llm.example.test/v1",
+      LLM_GATEWAY_API_KEY: "test-key",
+    }))).toThrow("Set CF_AI_GATEWAY or LLM_GATEWAY_URL, not both.");
+  });
+
+  it("accepts only anthropic, openai, google, and cloudflare", () => {
+    const config = new AiGatewayConfig(compatEnv({
+      LLM_GATEWAY_PROVIDERS: " anthropic, openai , google, cloudflare ",
+    }));
+    expect([...config.providers]).toEqual(["anthropic", "openai", "google", "cloudflare"]);
+    for (const provider of ["cloudflare-auto-router", "ollama"]) {
+      expect(() => new AiGatewayConfig(compatEnv({
+        LLM_GATEWAY_PROVIDERS: `anthropic,${provider}`,
+      }))).toThrow(
+          `LLM_GATEWAY_PROVIDERS lists "${provider}", which an OpenAI-compatible ` +
+          "gateway can't serve. Use any of: anthropic, openai, google, cloudflare.");
+    }
+  });
+
+  it("uses LLM_GATEWAY_QUICK_MODEL when it is set", () => {
+    expect(new AiGatewayConfig(compatEnv({ LLM_GATEWAY_QUICK_MODEL: "  gpt-4.1-nano  " }))
+        .getQuickModelConfig()).toEqual({
+      provider: "openai", model: "gpt-4.1-nano", apiToken: "",
+    });
+    // Blank after trimming is the same as unset.
+    expect(new AiGatewayConfig(compatEnv({ LLM_GATEWAY_QUICK_MODEL: "   " })).compat?.quickModel)
+        .toBe("gpt-4o-mini");
+  });
+
+  it("is active from LLM_GATEWAY_URL alone, and absent when neither gateway is set", async () => {
+    const BLUEPRINTS = adminConfigKv({});
+    const models = await getGatewayModels(compatEnv({
+      BLUEPRINTS: BLUEPRINTS as unknown as KVNamespace,
+    }));
+    expect(BLUEPRINTS.get).toHaveBeenCalledWith(".adminConfig");
+    expect(models!.gateway.gateway).toBe("llm.example.test");
+    expect(models!.gateway.accountId).toBeUndefined();
+    expect(getAiGatewayConfig(env({ CF_AI_GATEWAY: undefined }))).toBeNull();
+  });
+
+  it("skips decision models and never includes the auto router", () => {
+    // An admin adding the auto router does not put it on the table: the gateway cannot serve it.
+    const models = new GatewayModels(new AiGatewayConfig(compatEnv()), {
+      ...NO_CONFIG,
+      addedProviders: ["cloudflare-auto-router"] as AiModelProvider[],
+    });
+    expect(models.get("@cf/deepseek-ai/deepseek-v4.1-flash-1017")).toMatchObject({
+      provider: "cloudflare", id: "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+    });
+    expect(models.get("@cf/cloudflare/clef")).toBeUndefined();
+    expect(models.get("@cf/cloudflare/clef-flash")).toBeUndefined();
+    expect(ids(models.list("decision"))).toEqual([]);
+    expect(models.all.some(model => model.provider === "cloudflare-auto-router")).toBe(false);
+    expect([...models.providers]).not.toContain("cloudflare-auto-router");
+    // providerSettings is the served providers only, so ollama and the auto router are absent.
+    expect(models.providerSettings).toEqual([
+      { provider: "cloudflare", enabledBy: "environment" },
+      { provider: "anthropic", enabledBy: "environment" },
+      { provider: "openai", enabledBy: "environment" },
+      { provider: "google", enabledBy: "environment" },
+    ]);
   });
 });

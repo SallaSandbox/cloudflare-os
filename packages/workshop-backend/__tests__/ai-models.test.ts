@@ -2379,3 +2379,66 @@ describe("getDecisionModel routing", () => {
     });
   });
 });
+
+describe("OpenAI-compatible gateway", () => {
+  beforeEach(() => {
+    capturedRequests.length = 0;
+  });
+
+  // Cloudflare AI Gateway is unset: this deployment routes every model through one Chat
+  // Completions endpoint, with the gateway key as the bearer token.
+  function compatEnv(overrides: Partial<Cloudflare.Env> = {}): Cloudflare.Env {
+    return env({
+      CF_AI_GATEWAY: undefined,
+      CF_AI_GATEWAY_ACCOUNT_ID: undefined,
+      CF_AI_GATEWAY_API_TOKEN: undefined,
+      CF_AI_GATEWAY_PROVIDERS: undefined,
+      LLM_GATEWAY_URL: "https://llm.example.test/v1",
+      LLM_GATEWAY_API_KEY: "test-key",
+      ...overrides,
+    });
+  }
+
+  it.each([
+    ["anthropic", "claude-haiku-5-5", "claude-haiku-5-5"],
+    ["openai", "gpt-6-luna", "gpt-6-luna"],
+    ["cloudflare", "@cf/deepseek-ai/deepseek-v4.1-flash-1017", "deepseek-v4.1-flash-1017"],
+  ] as const)("sends %s %s to the gateway as %s", async (provider, model, sent) => {
+    const handle = getModel(compatEnv(), {
+      provider, model, apiToken: "ignored-in-gateway-mode",
+    }, INITIATOR);
+
+    expect(handle.model).toMatchObject({
+      api: "openai-completions",
+      provider: "openai-compatible-gateway",
+      id: sent,
+      baseUrl: "https://llm.example.test/v1",
+    });
+    // There is no Cloudflare AI Gateway log to read a cost from.
+    expect(handle.aiGatewayLogRoute).toBeUndefined();
+
+    const request = await captureRequest(handle);
+    expect(request.url).toBe("https://llm.example.test/v1/chat/completions");
+    expect(request.headers.get("authorization")).toBe("Bearer test-key");
+    expect([...request.headers.keys()].filter(name => name.startsWith("cf-aig-"))).toEqual([]);
+    expect(JSON.parse(request.body).model).toBe(sent);
+  }, 15000);
+
+  it("refuses a decision model", () => {
+    expect(() => getDecisionModel(compatEnv(), {
+      provider: "cloudflare",
+      model: "@cf/cloudflare/clef",
+      apiToken: "",
+    }, INITIATOR)).toThrow(
+        "Decision models run only on Workers AI, which this deployment's " +
+        "OpenAI-compatible gateway does not reach.");
+  });
+
+  it("refuses the Auto Router model", () => {
+    expect(() => getModel(compatEnv(), {
+      provider: "cloudflare-auto-router",
+      model: "cloudflare/auto",
+      apiToken: "",
+    }, INITIATOR)).toThrow("The Auto Router model runs only through Cloudflare AI Gateway.");
+  });
+});

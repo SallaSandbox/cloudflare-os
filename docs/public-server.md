@@ -137,6 +137,37 @@ lives in a different account than the binding, also set `CF_AI_GATEWAY_USE_BINDI
 `--use-workers-ai-binding` on, since the Markdown conversion still needs the binding.
 The same flag gives the Web Search gatekeeper its own `AI` binding, which it needs for every search.
 
+**Using an OpenAI-compatible gateway instead (LLM Gateway, LiteLLM).** Set `LLM_GATEWAY_URL` instead of `CF_AI_GATEWAY` to send every model over Chat Completions to an
+OpenAI-compatible gateway, such as [LLM Gateway](https://llmgateway.io) or a self-hosted LiteLLM.
+The two cannot be combined: the Worker refuses to start if both are set. The URL must be `https`
+(`http` only for localhost). Put the key in `.dev.vars` locally or a Worker secret in production,
+never in git.
+
+```
+LLM_GATEWAY_URL=https://api.llmgateway.io/v1
+LLM_GATEWAY_API_KEY=<your key>
+LLM_GATEWAY_PROVIDERS=anthropic,openai,google,cloudflare
+# Model for titles and other quick tasks. Defaults to gpt-4o-mini when unset.
+LLM_GATEWAY_QUICK_MODEL=gpt-4o-mini
+```
+
+`LLM_GATEWAY_URL` is the API root that `/chat/completions` is under, and `LLM_GATEWAY_API_KEY`
+is the bearer token it requires. `LLM_GATEWAY_PROVIDERS` names the catalog providers to offer, a
+comma list of `anthropic`, `openai`, `google` and `cloudflare` (`cloudflare-auto-router` is not
+one of them), the same way `CF_AI_GATEWAY_PROVIDERS` does: those listed are always on, and an
+admin can turn the others on from the Models tab. `LLM_GATEWAY_QUICK_MODEL` defaults to
+`gpt-4o-mini`.
+
+Each model is requested under its catalog id. Workers AI ids drop the `@cf/<author>/` prefix, so
+`@cf/zai-org/glm-5.3` is sent as `glm-5.3`. The admin Models tab, the picker, model modes and
+added models work as they do with Cloudflare AI Gateway.
+
+This mode does not offer Auto Router or Workers AI decision models (Clef), and it has no AI
+Gateway cost logs: cost is computed from the token usage the gateway reports and the catalog's
+prices. Native provider features that need the provider's own API are unavailable, because every
+request goes through Chat Completions: Anthropic prompt-caching `cache_control`, and the OpenAI
+Responses API.
+
 Each gatekeeper's OAuth app must be registered with that gatekeeper's redirect URI (replace the host
 with `PUBLIC_BASE_URL`):
 
