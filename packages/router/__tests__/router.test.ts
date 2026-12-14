@@ -94,6 +94,82 @@ function recordingFetcher(): { fetcher: Fetcher; received: { req: Request; body:
   return { fetcher, received };
 }
 
+describe('router BASE_PATH', () => {
+  /** A fetcher answering `<label> <pathname>`, to show which path each target got. */
+  function pathFetcher(label: string): Fetcher {
+    return {
+      fetch: async (input: RequestInfo | URL) =>
+        new Response(`${label} ${new URL(input instanceof Request ? input.url : input).pathname}`),
+    } as unknown as Fetcher;
+  }
+
+  async function status(env: Env, path: string): Promise<number> {
+    return (await router.fetch!(new Request(`https://example.com${path}`), env, {} as ExecutionContext)).status;
+  }
+
+  const mounted = (extra: Record<string, unknown> = {}) => makeEnv({
+    BASE_PATH: '/os',
+    WORKSHOP_BACKEND: pathFetcher('backend'),
+    GATEKEEPER_GOOGLE: pathFetcher('google'),
+    ...extra,
+  });
+
+  it('strips the prefix for the backend', async () => {
+    const env = mounted({ ASSETS: pathFetcher('assets') });
+    expect(await route(env, '/os/api')).toBe('backend /api');
+    expect(await route(env, '/os/api/workshop')).toBe('backend /api/workshop');
+    expect(await route(env, '/os/blueprint-screenshot/abc')).toBe('backend /blueprint-screenshot/abc');
+  });
+
+  it('keeps the prefix for gatekeepers', async () => {
+    expect(await route(mounted(), '/os/gatekeeper/google/oauth')).toBe('google /os/gatekeeper/google/oauth');
+  });
+
+  it('strips the prefix for assets, and for the backend where there are none', async () => {
+    expect(await route(mounted({ ASSETS: pathFetcher('assets') }), '/os')).toBe('assets /');
+    expect(await route(mounted({ ASSETS: pathFetcher('assets') }), '/os/blueprints/1')).toBe('assets /blueprints/1');
+    expect(await route(mounted(), '/os/')).toBe('backend /');
+  });
+
+  it('answers 404 outside the prefix, and the unprefixed routes are outside it', async () => {
+    const env = mounted({ ASSETS: pathFetcher('assets') });
+    for (const path of ['/', '/api', '/api/workshop', '/gatekeeper/google/oauth', '/osx/api', '/connect/handoff']) {
+      expect(await status(env, path)).toBe(404);
+    }
+  });
+
+  it('accepts a trailing slash and several segments', async () => {
+    expect(await route(mounted({ BASE_PATH: '/os/' }), '/os/api')).toBe('backend /api');
+    expect(await route(mounted({ BASE_PATH: '/apps/os' }), '/apps/os/api')).toBe('backend /api');
+  });
+
+  it('mounts at the root when unset or empty', async () => {
+    expect(await route(mounted({ BASE_PATH: '' }), '/api')).toBe('backend /api');
+    expect(await route(mounted({ BASE_PATH: undefined }), '/gatekeeper/google')).toBe('google /gatekeeper/google');
+  });
+
+  it('refuses a malformed value instead of guessing', async () => {
+    for (const value of ['os', '/os?x', '/a//b', '/o s', 42]) {
+      expect(await status(mounted({ BASE_PATH: value }), '/os/api')).toBe(500);
+    }
+  });
+
+  it('keeps the method, body, query and headers on the stripped request', async () => {
+    const backend = recordingFetcher();
+    const env = mounted({ WORKSHOP_BACKEND: backend.fetcher });
+    await router.fetch!(new Request('https://example.com/os/api/client-errors?x=1', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Cf-Access-Jwt-Assertion': 'jwt' },
+      body: '{"a":1}',
+    }), env, {} as ExecutionContext);
+    const [{ req, body }] = backend.received;
+    expect(req.url).toBe('https://example.com/api/client-errors?x=1');
+    expect(req.method).toBe('POST');
+    expect(req.headers.get('Cf-Access-Jwt-Assertion')).toBe('jwt');
+    expect(body).toBe('{"a":1}');
+  });
+});
+
 describe('router version header', () => {
   const HEADER = 'Cloudflare-OS-Router-Version';
   const versioned = { CF_VERSION_METADATA: { id: 'v', tag: 'r42:abcd1234', timestamp: '' } };

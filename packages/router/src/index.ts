@@ -23,7 +23,23 @@ export interface Env {
    * declares it). Typed structurally because its shape is not ours to guarantee.
    */
   CF_VERSION_METADATA?: { tag?: unknown };
+  /**
+   * The path the instance is mounted under on its host, such as `/os`, when another Worker owns
+   * the rest of the origin and forwards this prefix here. Unset or empty mounts it at the root.
+   */
+  BASE_PATH?: string;
   [key: string]: unknown;
+}
+
+/** One or more path segments, each led by a slash, with no trailing slash. */
+const BASE_PATH_SHAPE = /^(\/[A-Za-z0-9._~-]+)+$/;
+
+/** The instance's mount path from BASE_PATH, "" at the root, or null when it is malformed. */
+function basePath(env: Env): string | null {
+  if (env.BASE_PATH === undefined) return "";
+  if (typeof env.BASE_PATH !== "string") return null;
+  const raw = env.BASE_PATH.trim().replace(/\/+$/, "");
+  return raw === "" || BASE_PATH_SHAPE.test(raw) ? raw : null;
 }
 
 /**
@@ -71,16 +87,31 @@ async function answerVersion(req: Request, env: Env, assets: Fetcher): Promise<R
 
 export default {
   async fetch(req, env) {
+    const base = basePath(env);
+    if (base === null) {
+      return new Response("BASE_PATH must be a path such as /os.", { status: 500 });
+    }
     const url = new URL(req.url);
+    if (base) {
+      if (url.pathname !== base && !url.pathname.startsWith(base + "/")) {
+        return new Response("Not Found", { status: 404 });
+      }
+      url.pathname = url.pathname.slice(base.length) || "/";
+    }
 
     for (const key of Object.keys(env)) {
       if (!key.startsWith("GATEKEEPER_")) continue;
       const suffix = key.slice("GATEKEEPER_".length).toLowerCase().replaceAll("_", "-");
       const prefix = `/gatekeeper/${suffix}`;
       if (url.pathname === prefix || url.pathname.startsWith(prefix + "/")) {
+        // A gatekeeper's BASE_URL includes BASE_PATH, and it builds its OAuth redirect URI from
+        // it, so it gets the request as it came.
         return (env[key] as Fetcher).fetch(req);
       }
     }
+
+    // The backend and the assets match their routes at the root.
+    if (base) req = new Request(url, req);
 
     if (url.pathname === VERSION_PATH && req.method === "GET" && env.ASSETS) {
       return answerVersion(req, env, env.ASSETS);
