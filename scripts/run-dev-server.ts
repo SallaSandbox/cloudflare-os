@@ -624,6 +624,7 @@ for (const gk of gatekeepers) {
     // Or an OpenAI-compatible gateway (e.g. LLM Gateway) in its place: LLM_GATEWAY_URL needs
     // LLM_GATEWAY_API_KEY, and refuses to start alongside CF_AI_GATEWAY.
     "LLM_GATEWAY_URL", "LLM_GATEWAY_API_KEY", "LLM_GATEWAY_PROVIDERS", "LLM_GATEWAY_QUICK_MODEL",
+    "LLM_GATEWAY_MODEL_PREFIX",
     // The bounds on admin access to workspaces (see docs/admin-access.md), e.g.
     // `ADMIN_WORKSPACE_ACCESS_MAX=off pnpm dev-server` turns the dev admin's inspection off, and
     // `ADMIN_WORKSPACE_WRITES=on pnpm dev-server` lets the dev admin write to workspaces.

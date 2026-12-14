@@ -71,6 +71,7 @@ declare global {
       LLM_GATEWAY_API_KEY?: string;       // Bearer token (required with LLM_GATEWAY_URL)
       LLM_GATEWAY_PROVIDERS?: string;     // Catalog providers: "anthropic,openai,google,cloudflare"
       LLM_GATEWAY_QUICK_MODEL?: string;   // Model for titles etc.; "gpt-4o-mini" when unset
+      LLM_GATEWAY_MODEL_PREFIX?: string;  // Put before every model id, e.g. "coding/"; none when unset
       // Note: outside gateway mode, Workers AI (provider "cloudflare") is BYOK like every other
       // provider -- the account ID and API token live in the user's model config, not in env.
 

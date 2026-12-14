@@ -407,24 +407,26 @@ function gatewayNativeModel(config: AiModelConfig, gatewayUrl: string): Model<Ap
 }
 
 // The name an OpenAI-compatible gateway knows a model by. Workers AI's `@cf/{author}/` prefix is
-// Cloudflare's alone: such gateways serve those open models under their bare names.
-function compatGatewayModelId(config: AiModelConfig): string {
-  return config.provider === "cloudflare"
+// Cloudflare's alone: such gateways serve those open models under their bare names. The gateway's
+// prefix is added once, so an id that already carries it (an added model, the quick model) is kept.
+function compatGatewayModelId(config: AiModelConfig, prefix: string): string {
+  const id = config.provider === "cloudflare"
       ? config.model.replace(/^@cf\/[^/]+\//, "") : config.model;
+  return id.startsWith(prefix) ? id : prefix + id;
 }
 
 // Build the pi model descriptor for reaching a model through an OpenAI-compatible gateway (see
 // CompatGateway), whatever its provider: such a gateway speaks Chat Completions alone and
 // translates to each provider itself. pi's entry still supplies the name, cost, window and
 // input kinds, but none of its provider-specific compat flags, which describe another API.
-function compatGatewayModel(config: AiModelConfig, baseUrl: string): Model<Api> {
+function compatGatewayModel(config: AiModelConfig, gateway: CompatGateway): Model<Api> {
   const catalog = gatewayCatalogModel(config);
   return {
-    id: compatGatewayModelId(config),
+    id: compatGatewayModelId(config, gateway.modelPrefix),
     name: catalog?.name ?? config.model,
     api: "openai-completions",
     provider: "openai-compatible-gateway",
-    baseUrl,
+    baseUrl: gateway.baseUrl,
     reasoning: catalog?.reasoning ?? false,
     input: catalog?.input ?? ["text"],
     cost: catalog?.cost ?? ZERO_COST,
@@ -1048,7 +1050,7 @@ function getModelViaCompatGateway(gateway: CompatGateway, config: AiModelConfig,
     throw new Error("The Auto Router model runs only through Cloudflare AI Gateway.");
   }
   return makeHandle({
-    model: compatGatewayModel(config, gateway.baseUrl),
+    model: compatGatewayModel(config, gateway),
     apiKey: gateway.apiKey,
     sessionAffinity: options.sessionAffinity,
     reasoning: config.reasoning,

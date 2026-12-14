@@ -919,6 +919,7 @@ describe("OpenAI-compatible gateway", () => {
       baseUrl: "https://llm.example.test/v1",
       apiKey: "test-key",
       quickModel: "gpt-4o-mini",
+      modelPrefix: "",
     });
     expect(config.gateway).toBe("llm.example.test");
     // None of the Cloudflare fields is set: there is no account, token, or binding transport.
@@ -1004,6 +1005,11 @@ describe("OpenAI-compatible gateway", () => {
     // Blank after trimming is the same as unset.
     expect(new AiGatewayConfig(compatEnv({ LLM_GATEWAY_QUICK_MODEL: "   " })).compat?.quickModel)
         .toBe("gpt-4o-mini");
+  });
+
+  it("trims LLM_GATEWAY_MODEL_PREFIX", () => {
+    expect(new AiGatewayConfig(compatEnv({ LLM_GATEWAY_MODEL_PREFIX: " coding/ " })).compat?.modelPrefix)
+        .toBe("coding/");
   });
 
   it("is active from LLM_GATEWAY_URL alone, and absent when neither gateway is set", async () => {

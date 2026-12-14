@@ -2424,6 +2424,19 @@ describe("OpenAI-compatible gateway", () => {
     expect(JSON.parse(request.body).model).toBe(sent);
   }, 15000);
 
+  it.each([
+    ["anthropic", "claude-sonnet-5-5", "coding/claude-sonnet-5-5"],
+    ["cloudflare", "@cf/zai-org/glm-5.3", "coding/glm-5.3"],
+    // An id that already carries the prefix, such as an added model, is not prefixed twice.
+    ["openai", "coding/claude-haiku-5-5", "coding/claude-haiku-5-5"],
+  ] as const)("with LLM_GATEWAY_MODEL_PREFIX sends %s %s as %s", async (provider, model, sent) => {
+    const handle = getModel(compatEnv({ LLM_GATEWAY_MODEL_PREFIX: " coding/ " }), {
+      provider, model, apiToken: "",
+    }, INITIATOR);
+    expect(handle.model.id).toBe(sent);
+    expect(JSON.parse((await captureRequest(handle)).body).model).toBe(sent);
+  }, 15000);
+
   it("refuses a decision model", () => {
     expect(() => getDecisionModel(compatEnv(), {
       provider: "cloudflare",

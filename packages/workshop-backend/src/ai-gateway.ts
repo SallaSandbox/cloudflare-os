@@ -93,6 +93,11 @@ export type CompatGateway = {
   apiKey: string;
   /** The model quick tasks run on while the user has chosen none. */
   quickModel: string;
+  /**
+   * Put before every model id the gateway is sent, for a gateway that serves its models under a
+   * namespace (e.g. `coding/claude-sonnet-5-5`). Empty when the gateway uses the bare ids.
+   */
+  modelPrefix: string;
 };
 
 export class AiGatewayConfig {
@@ -222,6 +227,7 @@ function compatGateway(env: Cloudflare.Env): CompatGateway {
     baseUrl: url.href.replace(/\/+$/, ""),
     apiKey: env.LLM_GATEWAY_API_KEY,
     quickModel: env.LLM_GATEWAY_QUICK_MODEL?.trim() || COMPAT_QUICK_MODEL_ID,
+    modelPrefix: env.LLM_GATEWAY_MODEL_PREFIX?.trim() ?? "",
   };
 }
 

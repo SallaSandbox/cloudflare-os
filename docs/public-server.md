@@ -159,7 +159,10 @@ admin can turn the others on from the Models tab. `LLM_GATEWAY_QUICK_MODEL` defa
 `gpt-4o-mini`.
 
 Each model is requested under its catalog id. Workers AI ids drop the `@cf/<author>/` prefix, so
-`@cf/zai-org/glm-5.3` is sent as `glm-5.3`. The admin Models tab, the picker, model modes and
+`@cf/zai-org/glm-5.3` is sent as `glm-5.3`. A gateway that serves its models under a namespace
+takes `LLM_GATEWAY_MODEL_PREFIX`, which is put before every id that does not already start with
+it: with `LLM_GATEWAY_MODEL_PREFIX=coding/`, `claude-sonnet-5-5` is sent as
+`coding/claude-sonnet-5-5`. The admin Models tab, the picker, model modes and
 added models work as they do with Cloudflare AI Gateway.
 
 This mode does not offer Auto Router or Workers AI decision models (Clef), and it has no AI
